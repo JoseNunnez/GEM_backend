@@ -19,5 +19,11 @@ process.env.GEM_SFTP_PORT = process.env.GEM_SFTP_PORT || 2222;
 process.env.GEM_SFTP_USER = process.env.GEM_SFTP_USER || 'FTPCV2';
 process.env.GEM_SFTP_PASSWORD = process.env.GEM_SFTP_PASSWORD || ']woTfE4Ab^u6|J';
 
+// Rutas de archivos locales
+// Carpeta raíz de los exámenes usada por /files/getZip
+process.env.GEM_EXAMENES_DIR = process.env.GEM_EXAMENES_DIR || 'F:/Sistema MD';
+// Archivo XML generado por /files/sendXML
+process.env.GEM_XML_OUTPUT_PATH = process.env.GEM_XML_OUTPUT_PATH || 'C:/Users/Administrador/Desktop/CX-1/archivo.xml';
+
 //BCRYPT
 process.env.GEM_BCRYPT_SALT = process.env.GEM_BCRYPT_SALT || 10;

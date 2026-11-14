@@ -100,6 +100,28 @@ app.get("/usuario/listar", (req, res, next) => {
     });
 });
 
+// Listado paginado: GET /usuario/listar/paginado?page=1&limit=20&search=texto&tipo=tecnologo
+app.get("/usuario/listar/paginado", (req, res, next) => {
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 20;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const tipo = typeof req.query.tipo === 'string' ? req.query.tipo.trim() : '';
+
+    if (page < 1 || limit < 1 || limit > 100) {
+        return res.status(400).json({ code: 400, message: "Parámetros inválidos: page >= 1 y 1 <= limit <= 100" });
+    }
+    if (tipo && tipo !== 'tecnologo' && tipo !== 'admin') {
+        return res.status(400).json({ code: 400, message: "Parámetros inválidos: tipo debe ser 'tecnologo' o 'admin'" });
+    }
+
+    Usuario.getUsuariosPaginado({ page, limit, search, tipo }, (err, resultado) => {
+        if (err) {
+            return next(err);
+        }
+        return res.json(resultado);
+    });
+});
+
 app.get('/usuario/get/:run', (req, res, next) => {
     let run = req.params.run;
     

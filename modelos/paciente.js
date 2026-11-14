@@ -29,6 +29,55 @@ class Paciente {
     }
 
     /**
+     * Obtiene los pacientes de forma paginada.
+     * Cada elemento de `data` tiene la misma forma que en getPacientes().
+     * @param {{page: number, limit: number, search?: string}} opciones
+     * @param {*} callback (err, {data, pagination})
+     */
+    static getPacientesPaginado({ page, limit, search }, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        const offset = (page - 1) * limit;
+
+        let where = '';
+        const params = [];
+        if (search) {
+            const like = '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+            where = `WHERE run LIKE ? OR nombre LIKE ? OR apellido_p LIKE ? OR apellido_m LIKE ?
+                     OR CONCAT_WS(' ', nombre, apellido_p, apellido_m) LIKE ?`;
+            params.push(like, like, like, like, like);
+        }
+
+        pool.query(`SELECT COUNT(*) AS total FROM paciente ${where}`, params, function (err, countResult) {
+            if (err) {
+                return callback(err);
+            }
+            const total = countResult[0].total;
+            pool.query(`SELECT * FROM paciente ${where} ORDER BY run ASC LIMIT ? OFFSET ?`,
+                [...params, limit, offset], function (err, results) {
+                if (err) {
+                    return callback(err);
+                }
+                const pacientes = results.map(p => new Paciente(p.run, p.nombre, p.apellido_p,
+                    p.apellido_m, p.fnacimiento, p.prevision));
+                const totalPages = Math.ceil(total / limit);
+                return callback(null, {
+                    data: pacientes,
+                    pagination: {
+                        page,
+                        limit,
+                        total,
+                        totalPages,
+                        hasNextPage: page < totalPages,
+                        hasPrevPage: page > 1
+                    }
+                });
+            });
+        });
+    }
+
+    /**
      * Obtiene la cantidad total de pacientes registrados (NO USADO)
      * @param {*} callback 
      */

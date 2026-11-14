@@ -376,13 +376,10 @@ app.get('/estadisticas/examenPeriodo/:periodo', (req, res, next) => {
 							fs.rmSync('./zip', { recursive: true, force: true });
 						}, 1000);
 						setTimeout(() => {
-							//falta llegar a la ruta del zip :D
-							let pathArray = __dirname.split('\\');
-							pathArray.pop();
-							const path = pathArray.join('\\');
-
-							console.log(path +'\\archivo1.zip' );
-							res.sendFile(path +'\\archivo1.zip');
+							// Ruta absoluta del zip creado en el directorio de trabajo (multiplataforma)
+							const zipPath = require('path').resolve('./archivo1.zip');
+							console.log(zipPath);
+							res.sendFile(zipPath);
 						}, 1000);
 						setTimeout( () => { 
 							fs.unlink('./archivo1.zip', (err) => {

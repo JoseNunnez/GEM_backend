@@ -259,6 +259,63 @@ class Examen {
         });
     }
 
+    /**
+     * Obtiene los exámenes de forma paginada. Replica el criterio de get_examenes()
+     * (fecha > '2020-09-13', más recientes primero) y cada fila de `data` tiene
+     * la misma forma que en getExamenes().
+     * @param {{page: number, limit: number, search?: string, desde?: string, hasta?: string}} opciones
+     * @param {*} callback (err, {data, pagination})
+     */
+    static getExamenesPaginado({ page, limit, search, desde, hasta }, callback) {
+        if (!callback || !(typeof callback === 'function')) {
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        const offset = (page - 1) * limit;
+
+        const condiciones = [`fecha > '2020-09-13'`];
+        const params = [];
+        if (search) {
+            const like = '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+            condiciones.push(`(ref_paciente LIKE ? OR nombre_examen LIKE ? OR maquina LIKE ?)`);
+            params.push(like, like, like);
+        }
+        if (desde) {
+            condiciones.push(`fecha >= ?`);
+            params.push(desde);
+        }
+        if (hasta) {
+            // hasta es inclusivo: se incluye todo el día indicado
+            condiciones.push(`fecha < DATE_ADD(?, INTERVAL 1 DAY)`);
+            params.push(hasta);
+        }
+        const where = 'WHERE ' + condiciones.join(' AND ');
+
+        pool.query(`SELECT COUNT(*) AS total FROM examen ${where}`, params, function (err, countResult) {
+            if (err) {
+                return callback(err);
+            }
+            const total = countResult[0].total;
+            pool.query(`SELECT * FROM examen ${where} ORDER BY fecha DESC, id DESC LIMIT ? OFFSET ?`,
+                [...params, limit, offset], function (err, results) {
+                if (err) {
+                    return callback(err);
+                }
+                const totalPages = Math.ceil(total / limit);
+                return callback(null, {
+                    data: results,
+                    pagination: {
+                        page,
+                        limit,
+                        total,
+                        totalPages,
+                        hasNextPage: page < totalPages,
+                        hasPrevPage: page > 1
+                    }
+                });
+            });
+        });
+    }
+
     //Obtiene un examen en particular según su ID
     static getExamen(id, callback) {
         if (!callback || !(typeof callback === 'function')) {

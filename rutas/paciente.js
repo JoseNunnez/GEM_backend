@@ -53,6 +53,24 @@ app.get("/paciente/listar",(req, res, next) => {
     }
 );
 
+// Listado paginado: GET /paciente/listar/paginado?page=1&limit=20&search=texto
+app.get("/paciente/listar/paginado", (req, res, next) => {
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 20;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+    if (page < 1 || limit < 1 || limit > 100) {
+        return res.status(400).json({ code: 400, message: "Parámetros inválidos: page >= 1 y 1 <= limit <= 100" });
+    }
+
+    Paciente.getPacientesPaginado({ page, limit, search }, (err, resultado) => {
+        if (err) {
+            return next(err);
+        }
+        return res.json(resultado);
+    });
+});
+
 app.post('/paciente/actualizar', (req, res, next) => {
 	let body = req.body;
 

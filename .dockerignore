@@ -1,0 +1,21 @@
+node_modules
+npm-debug.log*
+.git
+.gitignore
+.vscode
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore
+docker-compose*.yml
+README.txt
+
+# Respaldo no utilizado por la app
+rutas/files - copia.js
+
+# Artefactos generados en tiempo de ejecución
+Logs*.txt
+*.zip
+*.csv
+zip/

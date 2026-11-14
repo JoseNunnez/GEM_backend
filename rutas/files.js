@@ -431,7 +431,7 @@ app.post('/files/getZip', (req, res, next) => {
     folderPath = req.body.path;
     let name = folderPath.split("/")[2];
     console.log("nuevooo zip" + folderPath);
-    folderPath = 'F:\Sistema MD' + folderPath;
+    folderPath = process.env.GEM_EXAMENES_DIR + folderPath;
     // Archivo ZIP de salida
     const zipFilePath = name + '.zip';
 
@@ -489,7 +489,7 @@ app.post('/files/sendXML', (req, res, next) => {
 
     console.log(xml);
     console.log(body.path);
-    fs.writeFile("C:/Users/Administrador/Desktop/CX-1/archivo.xml", xml, function (err) {
+    fs.writeFile(process.env.GEM_XML_OUTPUT_PATH, xml, function (err) {
         if (err) {
             console.log(err);
             return res.json(false);

@@ -1,0 +1,22 @@
+services:
+  api:
+    build: .
+    image: gem-backend:latest
+    container_name: gem-backend
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${GEM_PORT:-4500}:${GEM_PORT:-4500}"
+    volumes:
+      # Logs, CSV y ZIP generados por la API
+      - gem-data:/data
+      # Carpeta de exámenes del host (solo lectura) usada por /files/getZip
+      - "${HOST_EXAMENES_DIR:-./examenes}:/examenes:ro"
+      # Carpeta donde /files/sendXML deja archivo.xml
+      - "${HOST_XML_DIR:-./xml}:/xml"
+    # Si MySQL corre en el mismo host (fuera de Docker), usar GEM_MYSQL_HOST=host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  gem-data:

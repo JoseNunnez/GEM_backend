@@ -35,6 +35,62 @@ class User {
     }
 
     /**
+     * Obtiene los usuarios de forma paginada. Igual que getUsuarios(), solo incluye
+     * usuarios de tipo 'tecnologo' o 'admin' y nunca expone la contraseña.
+     * @param {{page: number, limit: number, search?: string, tipo?: string}} opciones
+     * @param {*} callback (err, {data, pagination})
+     */
+    static getUsuariosPaginado({ page, limit, search, tipo }, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        const offset = (page - 1) * limit;
+
+        const condiciones = [];
+        const params = [];
+        if (tipo) {
+            condiciones.push(`tipo = ?`);
+            params.push(tipo);
+        } else {
+            condiciones.push(`tipo IN ('tecnologo', 'admin')`);
+        }
+        if (search) {
+            const like = '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+            condiciones.push(`(run LIKE ? OR nombre LIKE ? OR apellido_p LIKE ? OR apellido_m LIKE ?
+                OR CONCAT_WS(' ', nombre, apellido_p, apellido_m) LIKE ?)`);
+            params.push(like, like, like, like, like);
+        }
+        const where = 'WHERE ' + condiciones.join(' AND ');
+
+        pool.query(`SELECT COUNT(*) AS total FROM usuario ${where}`, params, function (err, countResult) {
+            if (err) {
+                return callback(err);
+            }
+            const total = countResult[0].total;
+            pool.query(`SELECT run, nombre, apellido_p, apellido_m, tipo FROM usuario ${where}
+                ORDER BY run ASC LIMIT ? OFFSET ?`, [...params, limit, offset], function (err, results) {
+                if (err) {
+                    return callback(err);
+                }
+                const users = results.map(u => new User(u.run, u.nombre, u.apellido_p,
+                    u.apellido_m, undefined, u.tipo));
+                const totalPages = Math.ceil(total / limit);
+                return callback(null, {
+                    data: users,
+                    pagination: {
+                        page,
+                        limit,
+                        total,
+                        totalPages,
+                        hasNextPage: page < totalPages,
+                        hasPrevPage: page > 1
+                    }
+                });
+            });
+        });
+    }
+
+    /**
      * Permite actualizar los datos de un usuario
      * @param {*} user objeto con el usuario a actualizar
      * @param {*} callback 

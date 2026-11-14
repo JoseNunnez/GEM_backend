@@ -33,6 +33,60 @@ class Medico {
     }
 
     /**
+     * Obtiene los médicos de forma paginada.
+     * Cada elemento de `data` tiene la misma forma que en getMedicos().
+     * @param {{page: number, limit: number, search?: string, tipo?: number}} opciones
+     * @param {*} callback (err, {data, pagination})
+     */
+    static getMedicosPaginado({ page, limit, search, tipo }, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        const offset = (page - 1) * limit;
+
+        const condiciones = [];
+        const params = [];
+        if (search) {
+            const like = '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+            condiciones.push(`(nombre LIKE ? OR apellido_p LIKE ? OR apellido_m LIKE ?
+                OR CONCAT_WS(' ', nombre, apellido_p, apellido_m) LIKE ?)`);
+            params.push(like, like, like, like);
+        }
+        if (tipo !== undefined) {
+            condiciones.push(`tipo = ?`);
+            params.push(tipo);
+        }
+        const where = condiciones.length ? 'WHERE ' + condiciones.join(' AND ') : '';
+
+        pool.query(`SELECT COUNT(*) AS total FROM medico ${where}`, params, function (err, countResult) {
+            if (err) {
+                return callback(err);
+            }
+            const total = countResult[0].total;
+            pool.query(`SELECT * FROM medico ${where} ORDER BY id ASC LIMIT ? OFFSET ?`,
+                [...params, limit, offset], function (err, results) {
+                if (err) {
+                    return callback(err);
+                }
+                const medicos = results.map(m => new Medico(m.id, m.nombre, m.apellido_p,
+                    m.apellido_m, m.tipo));
+                const totalPages = Math.ceil(total / limit);
+                return callback(null, {
+                    data: medicos,
+                    pagination: {
+                        page,
+                        limit,
+                        total,
+                        totalPages,
+                        hasNextPage: page < totalPages,
+                        hasPrevPage: page > 1
+                    }
+                });
+            });
+        });
+    }
+
+    /**
      * Permite actualizar los datos de un médico
      * @param {*} id ID del médico
      * @param {*} medico objeto del médico con datos

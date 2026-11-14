@@ -197,4 +197,28 @@ app.get('/examen/getAll', (req, res, next) => {
 		return res.json(result);
 	});
 });
+
+// Listado paginado: GET /examen/listar/paginado?page=1&limit=20&search=texto&desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+app.get('/examen/listar/paginado', (req, res, next) => {
+	const page = parseInt(req.query.page, 10) || 1;
+	const limit = parseInt(req.query.limit, 10) || 20;
+	const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+	const desde = typeof req.query.desde === 'string' ? req.query.desde.trim() : '';
+	const hasta = typeof req.query.hasta === 'string' ? req.query.hasta.trim() : '';
+	const fechaValida = f => !f || (/^\d{4}-\d{2}-\d{2}$/.test(f) && !isNaN(Date.parse(f)));
+
+	if (page < 1 || limit < 1 || limit > 100) {
+		return res.status(400).json({ code: 400, message: "Parámetros inválidos: page >= 1 y 1 <= limit <= 100" });
+	}
+	if (!fechaValida(desde) || !fechaValida(hasta)) {
+		return res.status(400).json({ code: 400, message: "Parámetros inválidos: desde y hasta deben tener formato YYYY-MM-DD" });
+	}
+
+	Examen.getExamenesPaginado({ page, limit, search, desde, hasta }, (err, resultado) => {
+		if (err) {
+			return next(err);
+		}
+		return res.json(resultado);
+	});
+});
 module.exports = app;
