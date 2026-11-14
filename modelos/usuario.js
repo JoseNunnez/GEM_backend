@@ -1,0 +1,201 @@
+const pool = require('../config/mysql-pool').poolAdmin;
+const bcrypt = require('bcrypt');
+
+class User {
+    constructor(run,nombre, apellido_p,apellido_m,contrasenia, tipo) {
+        this.run = run;
+        this.nombre = nombre;
+        this.apellido_p = apellido_p;
+        this.apellido_m = apellido_m;
+        this.contrasenia= contrasenia;
+        this.tipo = tipo;
+    }
+
+    /**
+     * Obtiene todos los usuario del sistema
+     * @param {*} callback 
+     */
+    static getUsuarios(callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        //cambiar por procedimiento almacenado
+        pool.query(`SELECT run, nombre, apellido_p, apellido_m, tipo FROM usuario`, function (err, results, fields) {
+            if (err) {
+                return callback(err);
+            }
+            let users = [];
+            let disabled;
+            for (const user of results) {
+                if (user.tipo == "tecnologo" || user.tipo=="admin")
+                    users.push(new User(user.run,user.nombre,user.apellido_p, user.apellido_m, user.contrasenia, user.tipo));
+            }
+            return callback(null, users);
+        });
+    }
+
+    /**
+     * Permite actualizar los datos de un usuario
+     * @param {*} user objeto con el usuario a actualizar
+     * @param {*} callback 
+     */
+    static actualizarUsuario(user, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        
+        pool.query(`CALL actualizar_usuario(?, ?, ?, ?)`, [
+            user.run,
+            user.nombre,
+            user.apellido_p,
+            user.apellido_m
+        ], function (err, results, fields) {
+            if (err) {
+                if (err.code == "ER_DUP_ENTRY") {
+                    return callback({ code:409, message: `El rut o email ya existe` });
+                }
+                return callback(err);
+            }
+            if(results.affectedRows == 0){
+                // If don't exist a row
+                return callback({ code: 409, message: "Este usuario no existe"});
+            }
+            return callback(null, true);
+        });
+    }
+
+    /**
+     * Permite actualizar la contraseña de un usuario
+     * @param {*} user 
+     * @param {*} callback 
+     */
+    static actualizarContrasenia(user, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        console.log("funcion:"+user.contrasenia);
+        pool.query(`CALL actualizar_contrasenia(?, ?)`, [
+            user.run,
+            user.contrasenia
+        ], function (err, results, fields) {
+            if (err) {
+                if (err.code == "ER_DUP_ENTRY") {
+                    return callback({ code:409, message: `El rut o email ya existe` });
+                }
+                return callback(err);
+            }
+            if(results.affectedRows == 0){
+                // If don't exist a row
+                return callback({ code: 409, message: "Este usuario no existe"});
+            }
+            return callback(null, true);
+        });
+    }
+
+/**
+ * Permite añadir a un nuevo usuario al sistema (será registrado como tecnologo)
+ * @param {*} user 
+ * @param {*} callback 
+ */
+    static crearUsuario(user, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        pool.query(`CALL crear_usuario(?, ?, ?, ?, ?)`, [
+            user.run,
+            user.nombre,
+            user.apellido_p,
+            user.apellido_m,
+            user.contrasenia
+        ], function (err, results, fields) {
+            if (err) {
+                if (err.code == "ER_DUP_ENTRY"){
+                    return callback({code: 409 ,message : "El run o el email se encuentra duplicado"});
+                }
+                return callback(err);
+            }
+            return callback(null, true);
+
+        });
+    }
+/*
+    static removeUser(run, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        pool.query(`CALL remove_user(?)`, [
+           run
+        ], function (err, results, fields) {
+            if (err) {
+                return callback(err);
+            }
+            if(results.affectedRows == 0){
+                // If don't exist a row
+                return callback({code: ERROR.NOT_FOUND, message: "Este usuario no existe"});
+            }
+            return callback(null, true);
+        });
+    }*/
+
+    /**
+     * Permite verificar la contraseña de un usuario
+     * @param {*} run 
+     * @param {*} password 
+     * @param {*} callback 
+     */
+    static verificarContrasenia(run,password, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        //crear procedimiento almacenado
+        let query = pool.query(`SELECT contrasenia FROM usuario WHERE run = ?`, [run], function (err, results, fields) {
+            
+            if (err) {
+                console.log(err);
+                return callback(err);
+            }
+            if (results.length === 0) {
+                return callback({code: 409, message : "Error!"}); //no existe el usuario
+            }
+            if (results.length > 1) {
+                return callback({code: 409, message : "No se puede obtener el usuario"});
+            }
+            let result = results[0];
+            console.log(password+"-"+result.contrasenia);
+            
+            bcrypt.compare(password,result.contrasenia ,function(err, res) {
+                if(err){
+                    callback(err);
+                }
+                console.log(res);
+                return callback(null, res);
+            });
+        });
+    }
+
+    /**
+     * Obtiene la info de un usuario 
+     * @param {*} run RUN del usuario
+     * @param {*} callback 
+     */
+    static getUsuarioByRun(run, callback) {
+        if(!callback || !(typeof callback === 'function')){
+            throw new Error('There is not a callback function. Please provide them');
+        }
+        let query = pool.query(`SELECT run, nombre, apellido_p, apellido_m, tipo FROM usuario WHERE run = ?`, [run], function (err, results, fields) {
+            if (err) {
+                return callback(err);
+            }
+            if (results.length === 0) {
+                return callback({code: 404, message : "No hubieron resultados"});
+            }
+            if (results.length > 1) {
+                return callback({code: 409, message : "Este usuario esta duplicado"});
+            }
+            let result = results[0];
+            return callback(null, new User(result.run, result.nombre, result.apellido_p, result.apellido_m, result.contrasenia, result.tipo));
+        });
+    }
+}
+
+module.exports = User
