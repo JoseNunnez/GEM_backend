@@ -1,9 +1,8 @@
 ﻿const express = require('express');
 const app = express();
 const jwt = require('jsonwebtoken');
-var archiver = require('archiver');
+const { ZipArchive } = require('archiver');
 const fs = require('fs');
-var rimraf = require("rimraf");
 
 const Estadisticas = require('../modelos/estadisticas');
 const Examen = require('../modelos/examen');
@@ -367,14 +366,14 @@ app.get('/estadisticas/examenPeriodo/:periodo', (req, res, next) => {
             let mes  = Number.parseInt(periodo.substring(4));
 
 			if (typeof result == "boolean") {
-				var archive = archiver.create('zip', {});
+				var archive = new ZipArchive({});
 					var output = fs.createWriteStream('./archivo1.zip');
 				
 					output.on('close', function() {
 						console.log(archive.pointer() + ' total bytes');
 						console.log('archiver has been finalized and the output file descriptor has closed.');
 						setTimeout(() => {
-							rimraf.sync('./zip');
+							fs.rmSync('./zip', { recursive: true, force: true });
 						}, 1000);
 						setTimeout(() => {
 							//falta llegar a la ruta del zip :D

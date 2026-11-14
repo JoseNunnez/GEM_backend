@@ -4,10 +4,8 @@ const fs = require('fs');
 const multer = require('multer');
 var builder = require("xmlbuilder");
 const cors = require('cors');
-var archiver = require('archiver');
+const { ZipArchive } = require('archiver');
 const Client = require('ssh2-sftp-client');
-var rimraf = require("rimraf");
-var Blob = require('blob');
 const jwt = require('jsonwebtoken');
 const Examen = require('../modelos/examen');
 const Paciente = require('../modelos/paciente');
@@ -102,12 +100,12 @@ app.post('/files/uploadFull', upload.single('uploadFile'), (req, res, next) => {
             return sftp.put(file.buffer, remoteDir);
         })
         .then(resp => {
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.json(resp);
         })
         .catch(err => {
             console.error(err.message);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.end(null);
         });
 });
@@ -134,12 +132,12 @@ app.post('/files/upload', upload.single('uploadFile'), (req, res, next) => {
         })
         .then(resp => {
             console.log(resp);
-            if (client.exists) client.end();
+            client.end().catch(() => {});
             return res.json(resp);
         })
         .catch(err => {
             console.error(err.message);
-            if (client.exists) client.end();
+            client.end().catch(() => {});
             return res.end(null);
         });
 });
@@ -212,12 +210,12 @@ app.post('/files/createFolder', (req, res, next) => {
             return sftp.mkdir(remoteDir, true);
         })
         .then(resp => {
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.json(resp);
         })
         .catch(err => {
             console.error(err.message);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.end(null);
 
         });
@@ -260,13 +258,13 @@ app.post('/files/all', (req, res, next) => {
                     });
                 }
             });
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.json(listaArchivos);
         })
         .catch(err => {
             console.error(err);
             console.error(config);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.json(null);
         });
 
@@ -289,13 +287,13 @@ app.post('/files/download', (req, res, next) => {
             return sftp.get(filePath);
         })
         .then(response => {
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.end(response);
 
         })
         .catch(err => {
             console.error(err.message);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.end(null);
         });
 });
@@ -314,12 +312,12 @@ app.post('/files/delete', (req, res, next) => {
             return sftp.delete(filePath);
         })
         .then(response => {
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.json(response);
         })
         .catch(err => {
             console.error(err.message);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             res.end(null);
 
         });
@@ -340,12 +338,12 @@ app.post('/files/deleteDir', (req, res, next) => {
                 return sftp.rmdir(filePath, true);
             })
             .then(response => {
-                if (sftp.exists) sftp.end();
+                sftp.end().catch(() => {});
                 return res.json(response);
             })
             .catch(err => {
                 console.error(err.message);
-                if (sftp.exists) sftp.end();
+                sftp.end().catch(() => {});
                 return res.end(null);
             });
     } else {
@@ -367,7 +365,7 @@ app.post('/files/getZZZip2', (req, res, next) => {
     let name = path.split("/")[2];
     console.log("NUEVO ZIP: " .path);
     if (fs.existsSync(__dirname + "/" + name + "/")) {
-        rimraf.sync(__dirname + "/" + name);
+        fs.rmSync(__dirname + "/" + name, { recursive: true, force: true });
     }
     fs.mkdirSync(__dirname + "/" + name + "/");
 
@@ -378,14 +376,14 @@ app.post('/files/getZZZip2', (req, res, next) => {
         .then(response => {
             setTimeout(() => {
                 console.log("Response: ", response);
-                var archive = archiver.create('zip', {});
+                var archive = new ZipArchive({});
                 var output = fs.createWriteStream(__dirname + "/" + name + '.zip');
 
                 output.on('close', function () {
                     console.log(archive.pointer() + ' total bytes');
                     console.log('archiver has been finalized and the output file descriptor has closed.');
                     setTimeout(() => {
-                        rimraf.sync(__dirname + "/" + name);
+                        fs.rmSync(__dirname + "/" + name, { recursive: true, force: true });
                     }, 1000);
                     setTimeout(() => {
                         res.sendFile(__dirname + "/" + name + '.zip');
@@ -414,7 +412,7 @@ app.post('/files/getZZZip2', (req, res, next) => {
         })
         .catch(err => {
             console.error(err.message);
-            if (sftp.exists) sftp.end();
+            sftp.end().catch(() => {});
             return res.end(null);
         });
 });
@@ -439,7 +437,7 @@ app.post('/files/getZip', (req, res, next) => {
 
     // Crear un archivo ZIP
     const output = fs.createWriteStream(zipFilePath);
-    const archive = archiver('zip', {
+    const archive = new ZipArchive({
         zlib: { level: 9 } // Nivel de compresión
     });
 

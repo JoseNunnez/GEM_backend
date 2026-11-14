@@ -47,9 +47,19 @@ app.post('/login', function (req, res) {
 });
 
 
-app.get('/logout', function (req, res) {
-    req.logout();
-    res.status(200).end();
+app.get('/logout', function (req, res, next) {
+    // La API usa JWT sin sesión: el logout real ocurre en el cliente al descartar el token.
+    // passport >= 0.5 solo define req.logout tras passport.initialize()/authenticate(),
+    // y desde 0.6 exige callback.
+    if (typeof req.logout !== 'function') {
+        return res.status(200).end();
+    }
+    req.logout((err) => {
+        if (err) {
+            return next(err);
+        }
+        res.status(200).end();
+    });
 });
 
 module.exports = app;

@@ -6,7 +6,6 @@ const express = require('express');
 var { expressjwt: jwt } = require("express-jwt");
 const app = express();
 var cors = require('cors')
-const bodyParser = require('body-parser');
 
 var corsOptions = {
   origin: '*',
@@ -16,14 +15,21 @@ var corsOptions = {
 app.use(cors(corsOptions))
 
 // parse application/x-www-form-urlencoded
-app.use(bodyParser.urlencoded({
+app.use(express.urlencoded({
   extended: true
 }))
 
 app.use(jwt({secret: process.env.GEM_JWT_SECRET, algorithms: ['HS256']}).unless({path: ["/login", "/inicio/upload", "/getCipherRun","/getExamenesPaciente"]}));
 
 // parse application/json
-app.use(bodyParser.json());
+app.use(express.json());
+
+// Express 5 deja req.body como undefined cuando no hay cuerpo (ej. GET);
+// se mantiene el comportamiento de Express 4 (objeto vacío) para las rutas existentes.
+app.use((req, res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 
 // Configuración global de rutas
 app.use(require('./rutas/index'));
