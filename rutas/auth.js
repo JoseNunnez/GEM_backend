@@ -22,7 +22,7 @@ app.post('/login', function (req, res) {
                 session: false
             }, (err) => {
                 if (err) {
-                    res.send(err);
+                    return res.status(500).json({ code: 500, message: 'Ingreso fallido' });
                 }
                 console.log(user.run);
                 let token = jwt.sign(user,

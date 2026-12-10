@@ -129,7 +129,6 @@ class User {
         if(!callback || !(typeof callback === 'function')){
             throw new Error('There is not a callback function. Please provide them');
         }
-        console.log("funcion:"+user.contrasenia);
         pool.query(`CALL actualizar_contrasenia(?, ?)`, [
             user.run,
             user.contrasenia
@@ -217,15 +216,49 @@ class User {
                 return callback({code: 409, message : "No se puede obtener el usuario"});
             }
             let result = results[0];
-            console.log(password+"-"+result.contrasenia);
-            
+            if (typeof password !== 'string' || typeof result.contrasenia !== 'string') {
+                return callback(null, false);
+            }
+
             bcrypt.compare(password,result.contrasenia ,function(err, res) {
                 if(err){
-                    callback(err);
+                    return callback(err);
                 }
-                console.log(res);
                 return callback(null, res);
             });
+        });
+    }
+
+    /**
+     * Indica si el usuario debe cambiar su contraseña temporal.
+     * Si la columna aún no existe (migración sin aplicar) devuelve false.
+     */
+    static getDebeCambiarContrasenia(run, callback) {
+        pool.query(`SELECT debe_cambiar_contrasenia FROM usuario WHERE run = ?`, [run], function (err, results) {
+            if (err) {
+                if (err.code === 'ER_BAD_FIELD_ERROR') {
+                    console.warn('Falta la columna usuario.debe_cambiar_contrasenia (ver migraciones/001_seguridad.sql)');
+                    return callback(null, false);
+                }
+                return callback(err);
+            }
+            return callback(null, results.length > 0 && !!results[0].debe_cambiar_contrasenia);
+        });
+    }
+
+    /**
+     * Marca o desmarca la obligación de cambiar contraseña.
+     */
+    static setDebeCambiarContrasenia(run, valor, callback) {
+        pool.query(`UPDATE usuario SET debe_cambiar_contrasenia = ? WHERE run = ?`, [valor ? 1 : 0, run], function (err) {
+            if (err) {
+                if (err.code === 'ER_BAD_FIELD_ERROR') {
+                    console.warn('Falta la columna usuario.debe_cambiar_contrasenia (ver migraciones/001_seguridad.sql)');
+                    return callback(null, false);
+                }
+                return callback(err);
+            }
+            return callback(null, true);
         });
     }
 

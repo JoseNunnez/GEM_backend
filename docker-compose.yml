@@ -14,6 +14,8 @@ services:
       - "${HOST_EXAMENES_DIR:-./examenes}:/examenes:ro"
       # Carpeta donde /files/sendXML deja archivo.xml
       - "${HOST_XML_DIR:-./xml}:/xml"
+      # Certificado y llave TLS (GEM_TLS_CERT / GEM_TLS_KEY)
+      - "${HOST_CERTS_DIR:-./certs}:/certs:ro"
     # Si MySQL corre en el mismo host (fuera de Docker), usar GEM_MYSQL_HOST=host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"

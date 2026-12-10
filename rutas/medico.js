@@ -1,18 +1,14 @@
 const express = require('express');
 const app = express();
 const Medico = require('../modelos/medico');
-const jwt = require('jsonwebtoken');
-fs = require('fs');
+const { ROLES_ESCRITURA, requireRole } = require('../middlewares/auth');
+const { logAccion } = require('../utils/log');
 
-app.put('/medico/agregar', (req, res, next) => {
+app.put('/medico/agregar', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
     console.log("agregar medico");
     let body = req.body;
 
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/medico/agregar]["+ body.nombre + " "+ body.apellido_p+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    logAccion(req, '/medico/agregar', body.nombre + " "+ body.apellido_p);
 
     let nuevoMedico = new Medico(null,body.nombre, body.apellido_p, body.apellido_m, body.tipo);
     Medico.crearMedico(nuevoMedico, (err, result) => {
@@ -59,14 +55,9 @@ app.get("/medico/listar/paginado", (req, res, next) => {
     });
 });
 
-app.post('/medico/actualizar', (req, res, next) => {
+app.post('/medico/actualizar', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
-
-	let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/medico/actualizar]["+ body.id + "]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    logAccion(req, '/medico/actualizar', body.id);
 
     let nuevoMedico = new Medico(body.id,body.nombre,body.apellido_p,body.apellido_m, body.tipo);
     

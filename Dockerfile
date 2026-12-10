@@ -32,8 +32,8 @@ EXPOSE 4500
 # (cleanup.js cierra el pool de MySQL) y espera kill_timeout antes de forzar.
 STOPSIGNAL SIGINT
 
-# Cualquier respuesta HTTP (aunque sea 400/401 por falta de token) indica que la API está viva.
+# Cualquier respuesta HTTP/HTTPS (aunque sea 400/401 por falta de token) indica que la API está viva.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+process.env.GEM_PORT+'/').then(()=>process.exit(0)).catch(()=>process.exit(1))"
+  CMD ["node", "/app/healthcheck.js"]
 
 CMD ["pm2-runtime", "start", "/app/ecosystem.config.js"]

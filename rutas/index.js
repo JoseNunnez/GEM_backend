@@ -10,6 +10,7 @@ app.use(require('./files'));
 app.use(require('./estadisticas'));
 app.use(require('./medico'));
 app.use(require('./restoreCEM'));
+app.use(require('./informeCem530'));
 //app.use(require('./reset-password'));
 
 module.exports = app;

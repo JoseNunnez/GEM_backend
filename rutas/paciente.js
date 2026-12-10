@@ -1,19 +1,14 @@
 const express = require('express');
 const app = express();
 const Paciente = require('../modelos/paciente');
-const jwt = require('jsonwebtoken');
-const Examen = require('../modelos/examen');
-fs = require('fs');
+const { ROLES_ESCRITURA, requireRole } = require('../middlewares/auth');
+const { logAccion } = require('../utils/log');
 
-app.put('/paciente/agregar', (req, res, next) => {
+app.put('/paciente/agregar', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
     console.log("crear paciente");
     let body = req.body;
 
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/paciente/agregar]["+ body.run+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    logAccion(req, '/paciente/agregar', body.run);
 
     let nuevoPaciente = new Paciente(body.run, body.nombre, body.apellido_p, body.apellido_m, body.fnacimiento,body.prevision);
     Paciente.crearPaciente(nuevoPaciente, (err, result) => {
@@ -24,15 +19,11 @@ app.put('/paciente/agregar', (req, res, next) => {
     });
 });
 
-app.post('/paciente/eliminar', (req, res, next) => {
+app.post('/paciente/eliminar', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
     console.log("ELIMINAR PACIENTE");
     let body = req.body;
 
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/paciente/ELIMINAR]["+ body.run+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    logAccion(req, '/paciente/ELIMINAR', body.run);
 
     Paciente.eliminarPaciente(body.run, (err, result) => {
         if (err) {
@@ -71,14 +62,10 @@ app.get("/paciente/listar/paginado", (req, res, next) => {
     });
 });
 
-app.post('/paciente/actualizar', (req, res, next) => {
+app.post('/paciente/actualizar', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
 
-	let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/paciente/actualizar]["+ body.runAntiguo+" - "+ body.runNuevo+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    logAccion(req, '/paciente/actualizar', body.runAntiguo+" - "+ body.runNuevo);
 
     let nuevoPaciente = new Paciente(body.runNuevo, body.nombre,body.apellido_p,body.apellido_m, body.fnacimiento, body.prevision);
     

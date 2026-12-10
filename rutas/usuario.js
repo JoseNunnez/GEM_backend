@@ -1,31 +1,43 @@
 const express = require('express');
 const app = express();
 
-const passport = require('passport');
 const Usuario = require('../modelos/usuario');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-fs = require('fs');
+const { ROLES_ADMIN, requireRole, esAdmin, rateLimit } = require('../middlewares/auth');
+const { logAccion } = require('../utils/log');
 
-app.put('/usuario/agregar', (req, res, next) => {
-    console.log("crear usuario");
-    console.log(req.body);
+const LARGO_MINIMO_CONTRASENIA = 8;
+
+const limiteContrasenia = rateLimit({
+    ventanaMs: 15 * 60 * 1000,
+    max: 10,
+    clave: (req) => (req.auth && req.auth.run) || req.ip
+});
+
+function contraseniaValida(contrasenia) {
+    return typeof contrasenia === 'string' && contrasenia.length >= LARGO_MINIMO_CONTRASENIA;
+}
+
+function errorContraseniaCorta(res) {
+    return res.status(400).json({
+        code: 400,
+        message: `La contraseña debe tener al menos ${LARGO_MINIMO_CONTRASENIA} caracteres`
+    });
+}
+
+app.put('/usuario/agregar', requireRole(...ROLES_ADMIN), (req, res, next) => {
     let body = req.body;
+    logAccion(req, '/usuario/crear', body.run);
 
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/usuario/crear]["+ body.run+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    if (!contraseniaValida(body.contrasenia)) {
+        return errorContraseniaCorta(res);
+    }
 
     let salt = parseInt(process.env.GEM_BCRYPT_SALT);
     bcrypt.hash(body.contrasenia, salt, function (err, hashedPassword) {
         if (err) {
-            return res.status(400).json({
-                error: {
-                    message: err.message
-                }
-            });
+            return next(err);
         }
 
         let nuevoUsuario = new Usuario(body.run, body.nombre, body.apellido_p, body.apellido_m, hashedPassword);
@@ -33,24 +45,24 @@ app.put('/usuario/agregar', (req, res, next) => {
             if (err) {
                 return next(err);
             }
-            return res.json({
-                message: "Se ha agregado el usuario"
+            // La contraseña recibida es temporal: se fuerza el cambio en el primer ingreso
+            Usuario.setDebeCambiarContrasenia(body.run, true, (errFlag) => {
+                if (errFlag) {
+                    return next(errFlag);
+                }
+                return res.json({
+                    message: "Se ha agregado el usuario"
+                });
             });
         });
     });
 })
 
 
-app.post('/usuario/actualizar', (req, res, next) => {
+app.post('/usuario/actualizar', requireRole(...ROLES_ADMIN), (req, res, next) => {
     let body = req.body;
+    logAccion(req, '/usuario/actualizar', body.run);
 
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/usuario/actualizar]["+ body.run+"]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
-
-    console.log(body);
     let nuevoUsuario = new Usuario(body.run, body.nombre, body.apellido_p, body.apellido_m,"");
 
     Usuario.actualizarUsuario(nuevoUsuario, (err, result) => {
@@ -61,37 +73,75 @@ app.post('/usuario/actualizar', (req, res, next) => {
                 message: "Se ha actualizado el usuario"
             });
      });
-   
+
 });
 
-app.post('/usuario/actualizarContrasenia', (req, res, next) => {
+/**
+ * Cambio de contraseña.
+ * - Propio usuario: debe enviar contraseniaActual (401 si no coincide).
+ * - Otro usuario: solo admin/admin2; el usuario queda obligado a cambiarla en su próximo ingreso.
+ * Si el usuario cambia su propia contraseña se devuelve un token nuevo (sin debe_cambiar_contrasenia).
+ */
+app.post('/usuario/actualizarContrasenia', limiteContrasenia, (req, res, next) => {
     let body = req.body;
-    let salt =  parseInt(process.env.GEM_BCRYPT_SALT);
-    console.log("actualizar:"+body.contrasenia);
-    bcrypt.hash(body.contrasenia, salt, function (err, hashedPassword) {
-        if (err) {
-            console.log(err.message)
-            return res.status(400).json({
-                error: {
-                    message: err.message
-                }
-            });
-        }
-        let nuevo = {run:body.run,contrasenia:hashedPassword};
-        Usuario.actualizarContrasenia(nuevo, (err, result) => {
+    const run = body.run;
+    const propio = run === req.auth.run;
+
+    if (typeof run !== 'string' || run.length === 0) {
+        return res.status(400).json({ code: 400, message: 'Debe indicar el run' });
+    }
+    if (!propio && !esAdmin(req)) {
+        return res.status(403).json({ code: 403, message: 'No tiene permisos para esta acción' });
+    }
+    if (!contraseniaValida(body.contrasenia)) {
+        return errorContraseniaCorta(res);
+    }
+
+    logAccion(req, '/usuario/actualizarContrasenia', run);
+
+    const actualizar = () => {
+        let salt = parseInt(process.env.GEM_BCRYPT_SALT);
+        bcrypt.hash(body.contrasenia, salt, function (err, hashedPassword) {
             if (err) {
-                console.log(err);
-                return next(err)
+                return next(err);
             }
-            return res.json({
-                message: "Se ha actualizado el usuario"
+            Usuario.actualizarContrasenia({ run, contrasenia: hashedPassword }, (err, result) => {
+                if (err) {
+                    return next(err)
+                }
+                // Cambio propio: queda al día. Cambio por un admin: contraseña temporal.
+                Usuario.setDebeCambiarContrasenia(run, !propio, (errFlag) => {
+                    if (errFlag) {
+                        return next(errFlag);
+                    }
+                    const respuesta = { message: "Se ha actualizado el usuario" };
+                    if (propio) {
+                        const { iat, exp, ...claims } = req.auth;
+                        respuesta.token = jwt.sign({ ...claims, debe_cambiar_contrasenia: false },
+                            process.env.GEM_JWT_SECRET, { expiresIn: 60 * 60 * 12 });
+                    }
+                    return res.json(respuesta);
+                });
             });
         });
+    };
+
+    if (!propio) {
+        return actualizar();
+    }
+
+    Usuario.verificarContrasenia(run, body.contraseniaActual, (err, coincide) => {
+        if (err) {
+            return next(err);
+        }
+        if (!coincide) {
+            return res.status(401).json({ code: 401, message: 'La contraseña actual no es correcta' });
+        }
+        return actualizar();
     });
 });
 
-app.get("/usuario/listar", (req, res, next) => {
-    console.log("usuario/listar");
+app.get("/usuario/listar", requireRole(...ROLES_ADMIN), (req, res, next) => {
     Usuario.getUsuarios((err, usuarios) => {
         if (err) {
             return next(err)
@@ -101,7 +151,7 @@ app.get("/usuario/listar", (req, res, next) => {
 });
 
 // Listado paginado: GET /usuario/listar/paginado?page=1&limit=20&search=texto&tipo=tecnologo
-app.get("/usuario/listar/paginado", (req, res, next) => {
+app.get("/usuario/listar/paginado", requireRole(...ROLES_ADMIN), (req, res, next) => {
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 20;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -124,7 +174,7 @@ app.get("/usuario/listar/paginado", (req, res, next) => {
 
 app.get('/usuario/get/:run', (req, res, next) => {
     let run = req.params.run;
-    
+
 	Usuario.getUsuarioByRun(run, (err, result) => {
 		if(err){
 			return next(err)
@@ -133,12 +183,13 @@ app.get('/usuario/get/:run', (req, res, next) => {
 	});
 });
 
-app.post('/usuario/verificarContrasenia', (req, res, next) => {
+app.post('/usuario/verificarContrasenia', limiteContrasenia, (req, res, next) => {
     let body = req.body;
     let run = body.run;
-    let pass = body.contrasenia;
-    console.log("/verificar:"+pass);
-	Usuario.verificarContrasenia(run,pass, (err, result) => {
+    if (run !== req.auth.run && !esAdmin(req)) {
+        return res.status(403).json({ code: 403, message: 'No tiene permisos para esta acción' });
+    }
+	Usuario.verificarContrasenia(run, body.contrasenia, (err, result) => {
 		if(err){
 			return next(err)
 		}

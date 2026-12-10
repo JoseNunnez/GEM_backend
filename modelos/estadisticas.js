@@ -94,7 +94,211 @@ function callProcedure(sql, params, transform, callback) {
     });
 }
 
+const pad2 = (n) => String(n).padStart(2, '0');
+const fechaSql = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`;
+
+const claveMes = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+const claveDia = (d) => `${claveMes(d)}-${pad2(d.getDate())}`;
+const claveHora = (d) => `${claveDia(d)} ${pad2(d.getHours())}`;
+
+/**
+ * Configuración de cada período de la serie por examen:
+ *  - formato: DATE_FORMAT de MySQL que define el "balde" de agrupación (debe coincidir con clave()).
+ *  - baldes: cantidad de baldes de la ventana (el último es el actual).
+ *  - inicio(ahora, k): inicio del balde desplazado k posiciones desde el actual (0 = actual, -1 = anterior, 1 = siguiente).
+ *  - clave(fecha): clave del balde, igual a lo que produce DATE_FORMAT(fecha, formato).
+ * Ventana actual: [inicio(-(baldes-1)), inicio(1)). Ventana anterior: los `baldes` baldes previos.
+ */
+const PERIODOS_SERIE = {
+    // Últimos 12 meses (incluyendo el actual), por mes
+    anio: {
+        formato: '%Y-%m', baldes: 12, clave: claveMes,
+        inicio: (a, k) => new Date(a.getFullYear(), a.getMonth() + k, 1),
+    },
+    // Últimos 30 días (incluyendo hoy), por día
+    mes: {
+        formato: '%Y-%m-%d', baldes: 30, clave: claveDia,
+        inicio: (a, k) => new Date(a.getFullYear(), a.getMonth(), a.getDate() + k),
+    },
+    // Últimos 7 días (incluyendo hoy), por día
+    semana: {
+        formato: '%Y-%m-%d', baldes: 7, clave: claveDia,
+        inicio: (a, k) => new Date(a.getFullYear(), a.getMonth(), a.getDate() + k),
+    },
+    // Últimas 24 horas (incluyendo la hora actual), por hora
+    dia: {
+        formato: '%Y-%m-%d %H', baldes: 24, clave: claveHora,
+        inicio: (a, k) => new Date(a.getFullYear(), a.getMonth(), a.getDate(), a.getHours() + k),
+    },
+    // Todo el histórico, por año (sin ventana anterior; los baldes dependen de los datos)
+    historico: {
+        formato: '%Y', baldes: null, clave: (d) => String(d.getFullYear()),
+        inicio: (a, k) => new Date(a.getFullYear() + k, 0, 1),
+    },
+};
+
+/** Calcula las ventanas (actual y anterior) y las claves de los baldes de un período. */
+function ventanasPeriodo(cfg, ahora) {
+    const hasta = cfg.inicio(ahora, 1);
+    if (!cfg.baldes) {
+        return { desde: null, hasta, desdeAnterior: null, claves: null };
+    }
+    const claves = Array.from({ length: cfg.baldes }, (_, i) => cfg.clave(cfg.inicio(ahora, i - cfg.baldes + 1)));
+    return {
+        desde: cfg.inicio(ahora, -(cfg.baldes - 1)),
+        hasta,
+        desdeAnterior: cfg.inicio(ahora, -(2 * cfg.baldes - 1)),
+        claves,
+    };
+}
+
+const variacion = (actual, anterior) => (anterior > 0 ? (actual - anterior) / anterior : null);
+
 class Estadisticas {
+
+    static PERIODOS_SERIE = Object.keys(PERIODOS_SERIE);
+
+    /**
+     * Tipos de examen registrados (nombre_examen distintos) con su cantidad histórica,
+     * para poblar el selector de la vista de estadísticas.
+     */
+    static getTiposExamen(callback) {
+        assertCallback(callback);
+        pool.query(
+            `SELECT nombre_examen, COUNT(*) AS cantidad
+               FROM examen
+              WHERE nombre_examen IS NOT NULL AND nombre_examen <> ''
+              GROUP BY nombre_examen
+              ORDER BY cantidad DESC, nombre_examen ASC`,
+            [],
+            (err, rows) => {
+                if (err) return callback(err);
+                return callback(null, rows.map((r) => ({ nombre: r.nombre_examen, cantidad: Number(r.cantidad) })));
+            },
+        );
+    }
+
+    /**
+     * Serie temporal de exámenes y pacientes para un tipo de examen (o todos) en un período,
+     * con el resumen de la ventana y la comparación contra la ventana anterior de igual largo.
+     * Los baldes sin exámenes vienen en 0 y la serie está ordenada cronológicamente.
+     * @param {string|null} examen nombre_examen; null/'' = todos los exámenes
+     * @param {'anio'|'mes'|'semana'|'dia'|'historico'} periodo
+     * @param {*} callback (err, {
+     *   examen, periodo,
+     *   total,                // exámenes en la ventana
+     *   pacientes,            // pacientes distintos atendidos en la ventana
+     *   pacientesNuevos,      // pacientes cuyo primer examen (de este tipo, o cualquiera si es "todos") cae en la ventana
+     *   anterior: { total, pacientes } | null,   // ventana previa equivalente, cortada al mismo tiempo transcurrido (null en histórico)
+     *   variacion: { total, pacientes } | null,  // (actual - anterior) / anterior; null si no hay base
+     *   serie: [{ clave, cantidad, pacientes }]
+     * })
+     */
+    static getSerieExamen(examen, periodo, callback) {
+        assertCallback(callback);
+        const cfg = PERIODOS_SERIE[periodo];
+        if (!cfg) {
+            return callback({ code: 400, message: 'Período inválido' });
+        }
+
+        const ahora = new Date();
+        const { desde, hasta, desdeAnterior, claves } = ventanasPeriodo(cfg, ahora);
+        const fDesde = desde && fechaSql(desde);
+        const fHasta = fechaSql(hasta);
+        const fDesdeAnt = desdeAnterior && fechaSql(desdeAnterior);
+        // La ventana actual termina "ahora" (su último balde está incompleto), así que la anterior
+        // se corta tras el mismo tiempo transcurrido para comparar períodos equivalentes.
+        // (acotada a `desde` para que nunca se solape con la ventana actual, p. ej. años bisiestos)
+        const fHastaAnt = desdeAnterior && fechaSql(new Date(Math.min(desdeAnterior.getTime() + (ahora - desde), desde.getTime())));
+
+        const filtroExamen = examen ? 'nombre_examen = ? AND ' : '';
+        const pExamen = examen ? [examen] : [];
+        const db = pool.promise();
+
+        // 1) Serie por balde (exámenes y pacientes distintos por balde)
+        const qSerie = db.query(
+            `SELECT DATE_FORMAT(fecha, ?) AS clave, COUNT(*) AS cantidad, COUNT(DISTINCT ref_paciente) AS pacientes
+               FROM examen
+              WHERE ${filtroExamen} fecha < ? ${fDesde ? 'AND fecha >= ?' : ''}
+              GROUP BY clave`,
+            [cfg.formato, ...pExamen, fHasta, ...(fDesde ? [fDesde] : [])],
+        );
+
+        // 2) Totales de la ventana actual y de la anterior (pacientes distintos no se pueden sumar por balde)
+        const qTotales = fDesde
+            ? db.query(
+                `SELECT COALESCE(SUM(fecha >= ?), 0) AS total,
+                        COUNT(DISTINCT CASE WHEN fecha >= ? THEN ref_paciente END) AS pacientes,
+                        COALESCE(SUM(fecha < ?), 0) AS totalAnterior,
+                        COUNT(DISTINCT CASE WHEN fecha < ? THEN ref_paciente END) AS pacientesAnterior
+                   FROM examen
+                  WHERE ${filtroExamen} fecha >= ? AND fecha < ? AND (fecha >= ? OR fecha < ?)`,
+                [fDesde, fDesde, fHastaAnt, fHastaAnt, ...pExamen, fDesdeAnt, fHasta, fDesde, fHastaAnt],
+            )
+            : db.query(
+                `SELECT COUNT(*) AS total, COUNT(DISTINCT ref_paciente) AS pacientes
+                   FROM examen
+                  WHERE ${filtroExamen} fecha < ?`,
+                [...pExamen, fHasta],
+            );
+
+        // 3) Pacientes nuevos: primer examen (del tipo seleccionado) dentro de la ventana.
+        //    En el histórico todos son "nuevos", así que no se consulta.
+        const qNuevos = fDesde
+            ? db.query(
+                `SELECT COUNT(*) AS nuevos
+                   FROM (SELECT MIN(fecha) AS primera
+                           FROM examen
+                          WHERE ${filtroExamen} ref_paciente IS NOT NULL
+                          GROUP BY ref_paciente) p
+                  WHERE p.primera >= ? AND p.primera < ?`,
+                [...pExamen, fDesde, fHasta],
+            )
+            : null;
+
+        Promise.all([qSerie, qTotales, qNuevos])
+            .then(([[filasSerie], [[tot]], nuevosRes]) => {
+                const filas = filasSerie.filter((r) => r.clave != null);
+                const porClave = new Map(filas.map((r) => [r.clave, r]));
+
+                let listaClaves = claves;
+                if (!listaClaves) {
+                    // Histórico: desde el primer año con datos hasta el actual, sin huecos
+                    if (filas.length === 0) {
+                        listaClaves = [];
+                    } else {
+                        const primero = Math.min(...filas.map((f) => Number(f.clave)));
+                        const ultimo = ahora.getFullYear();
+                        listaClaves = Array.from({ length: Math.max(ultimo - primero + 1, 0) }, (_, i) => String(primero + i));
+                    }
+                }
+
+                const serie = listaClaves.map((clave) => {
+                    const f = porClave.get(clave);
+                    return { clave, cantidad: Number(f?.cantidad ?? 0), pacientes: Number(f?.pacientes ?? 0) };
+                });
+
+                const total = Number(tot?.total ?? 0);
+                const pacientes = Number(tot?.pacientes ?? 0);
+                const anterior = fDesde
+                    ? { total: Number(tot?.totalAnterior ?? 0), pacientes: Number(tot?.pacientesAnterior ?? 0) }
+                    : null;
+
+                return callback(null, {
+                    examen: examen || null,
+                    periodo,
+                    total,
+                    pacientes,
+                    pacientesNuevos: nuevosRes ? Number(nuevosRes[0][0]?.nuevos ?? 0) : pacientes,
+                    anterior,
+                    variacion: anterior
+                        ? { total: variacion(total, anterior.total), pacientes: variacion(pacientes, anterior.pacientes) }
+                        : null,
+                    serie,
+                });
+            })
+            .catch(callback);
+    }
 
     // Usado para el apartado de estadisticas: YA NO USADO
     static getExamenesMaquinaTotal(maquina, callback) {

@@ -5,6 +5,13 @@ const LocalStrategy = require('passport-local').Strategy;
 const JWTStrategy = passportJWT.Strategy;
 const User = require('../modelos/usuario');
 
+// RUN con permiso para regenerar CEM530 (claim `superadmin` del JWT)
+function esSuperadmin(run) {
+    const lista = (process.env.GEM_SUPERADMIN_RUNS || '')
+        .split(',').map(r => r.trim().toUpperCase()).filter(Boolean);
+    return lista.includes(String(run).toUpperCase());
+}
+
 passport.use(new LocalStrategy({
     usernameField: 'run',
     passwordField: 'contrasenia'
@@ -22,12 +29,19 @@ passport.use(new LocalStrategy({
                 if (!response) {
                     return done(null, false, { code: "LOGIN_FAILED", message: "Login erroneo" });
                 }
-                return done(null, {
-                    run: user.run,
-                    nombre: user.nombre,
-                    apellido_p: user.apellido_p,
-                    apellido_m: user.apellido_m,
-                    tipo: user.tipo
+                User.getDebeCambiarContrasenia(user.run, (errFlag, debeCambiar) => {
+                    if (errFlag) {
+                        return done(errFlag);
+                    }
+                    return done(null, {
+                        run: user.run,
+                        nombre: user.nombre,
+                        apellido_p: user.apellido_p,
+                        apellido_m: user.apellido_m,
+                        tipo: user.tipo,
+                        superadmin: esSuperadmin(user.run),
+                        debe_cambiar_contrasenia: debeCambiar
+                    });
                 });
 
             });

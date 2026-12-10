@@ -1,9 +1,8 @@
 const express = require('express');
 const app = express();
-const passport = require('passport');
 const Examen = require('../modelos/examen');
-const jwt = require('jsonwebtoken');
-fs = require('fs');
+const { ROLES, ROLES_ESCRITURA, ROLES_ADMIN, requireRole } = require('../middlewares/auth');
+const { logAccion } = require('../utils/log');
 
 app.post("/examen/ultimos",(req, res, next) => {
 	let body = req.body;
@@ -47,28 +46,23 @@ app.post('/examen/porFecha', (req, res, next) => {
 	});
 });
 
-app.post('/examen/eliminar', (req, res, next) => {
+// Elimina el registro y la carpeta del examen de forma atómica (ver Examen.eliminarExamenConArchivos)
+app.post('/examen/eliminar', requireRole(...ROLES_ESCRITURA), async (req, res, next) => {
 	let body = req.body;
-	Examen.eliminarExamen(body.id, (err, result) => {
-		console.log(result);
-		if(err){
-			return next(err);
-		}
-		return res.json(result);
-	});
+	logAccion(req, '/examen/eliminar', body.id);
+	try {
+		await Examen.eliminarExamenConArchivos(body.id, req.auth.run);
+		return res.json(true);
+	} catch (err) {
+		return next(err);
+	}
 });
 
-app.post('/examen/add2', (req, res, next) => {
+app.post('/examen/add2', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
-	let bearer = req.headers.authorization;
-	const token = bearer.split(' ');
-	const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-	const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/examen/add2]["+ body.path+"]\n";
-	fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+	logAccion(req, '/examen/add2', body.path);
 
 	Examen.addExamenFecha(body, (err, result) => {
-		console.log(result);
-
 		if(err){
 			return next(err);
 		}
@@ -76,15 +70,10 @@ app.post('/examen/add2', (req, res, next) => {
 	});
 });
 
-app.post('/examen/add', (req, res, next) => {
+app.post('/examen/add', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
-	let bearer = req.headers.authorization;
-	const token = bearer.split(' ');
-	const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-	const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/examen/add]["+ body.path+"]\n";
-	fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+	logAccion(req, '/examen/add', body.path);
 	Examen.addExamen(body, (err, result) => {
-		console.log(result);
 		if(err){
 			return next(err);
 		}
@@ -92,15 +81,10 @@ app.post('/examen/add', (req, res, next) => {
 	});
 });
 
-app.post('/examen/agregarDatos', (req, res, next) => {
+app.post('/examen/agregarDatos', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
-	let bearer = req.headers.authorization;
-	const token = bearer.split(' ');
-	const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-	const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/examen/agregarDatos]["+ body.id+"]\n";
-	fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+	logAccion(req, '/examen/agregarDatos', body.id);
 	Examen.asignarDatosExamen(body.id,body.tecnologo,body.medico,body.tipo_pago, body.valor, body.nota, body.bonificacion, body.observacion, (err, result) => {
-		console.log(result);
 		if(err){
 			return next(err);
 		}
@@ -108,7 +92,29 @@ app.post('/examen/agregarDatos', (req, res, next) => {
 	});
 });
 
-app.post('/examen/cambiarEstado', (req, res, next) => {
+// Solo la observación: tecnólogo, admin y admin2 (requireRole deja pasar siempre a admin/admin2)
+const MAX_OBSERVACION = 2000;
+app.post('/examen/observacion', requireRole(ROLES.TECNOLOGO), async (req, res, next) => {
+	const { id, observacion } = req.body;
+	if (!id || !/^\d+$/.test(String(id))) {
+		return res.status(400).json({ code: 400, message: 'ID de examen inválido' });
+	}
+	if (observacion != null && typeof observacion !== 'string') {
+		return res.status(400).json({ code: 400, message: 'La observación debe ser texto' });
+	}
+	if ((observacion || '').length > MAX_OBSERVACION) {
+		return res.status(400).json({ code: 400, message: `La observación no puede superar ${MAX_OBSERVACION} caracteres` });
+	}
+	logAccion(req, '/examen/observacion', id);
+	try {
+		const guardada = await Examen.actualizarObservacion(id, observacion);
+		return res.json({ observacion: guardada });
+	} catch (err) {
+		return next(err);
+	}
+});
+
+app.post('/examen/cambiarEstado', requireRole(...ROLES_ESCRITURA), (req, res, next) => {
 	let body = req.body;
 	Examen.changePaymentStatus(body.id, body.pagado, (err, result) => {
 		if(err){
@@ -118,7 +124,7 @@ app.post('/examen/cambiarEstado', (req, res, next) => {
 	});
 });
 
-app.post('/examen/updateValorExamen', (req, res, next) => {
+app.post('/examen/updateValorExamen', requireRole(...ROLES_ADMIN), (req, res, next) => {
 	let body = req.body;
 	Examen.updateValoresExamen(body.id,body.particular,body.fonasa,body.bonificacion,body.unico, (err, result) => {
 		if(err){
@@ -128,7 +134,7 @@ app.post('/examen/updateValorExamen', (req, res, next) => {
 	});
 });
 
-app.post('/examen/examenManagment', (req, res, next) => {
+app.post('/examen/examenManagment', requireRole(ROLES.ADMIN2), (req, res, next) => {
 	let body = req.body;
 	Examen.managmentExamen(body.fecha1, body.fecha2, (err, result) => {
 		if(err){

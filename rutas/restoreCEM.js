@@ -1,26 +1,36 @@
 const express = require('express');
 const app = express();
-const jwt = require('jsonwebtoken');
 const fse = require('fs-extra');
-const path = require('path');
 const fs = require('fs');
+const { requireSuperadmin } = require('../middlewares/auth');
+const { resolverRutaLocal } = require('../utils/rutas-archivos');
+const { logAccion } = require('../utils/log');
 
 
 const execSync = require('child_process').exec;
 
+const CEM_SISTEMA_MD_DIR = process.env.GEM_CEM_SISTEMA_MD_DIR || "C:/Users/Administrador/Desktop/Sistema MD";
 
-app.post('/cem530/restore', (req, res, next) => {
+app.post('/cem530/restore', requireSuperadmin, (req, res, next) => {
     const CEMDir = `C:/Users/Administrador/Desktop/CEM`;
     const destDir = `C:/Users/Administrador/Desktop/CEM_XFILES`;
 
 	let body = req.body;
-    const srcDir = "C:/Users/Administrador/Desktop/Sistema MD" + body.path;
-	let bearer = req.headers.authorization;
-
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1],process.env.GEM_JWT_SECRET)
-    const text = "["+(new Date()).toLocaleString() +"]["+ decoded.run + "][/RESTAURAR]["+ body.run + "]\n";
-    fs.appendFileSync('Logs'+ new Date().toLocaleString('default', { month: 'long' })+'.txt', text);
+    // El RUN filtra archivos por prefijo: si viniera vacío movería todos los archivos de CEM
+    if (typeof body.run !== 'string' || !/^\d{1,9}-[\dkK]$/.test(body.run)) {
+        return res.status(400).json({ code: 400, message: 'RUN inválido' });
+    }
+    let srcDir;
+    try {
+        srcDir = resolverRutaLocal(CEM_SISTEMA_MD_DIR, body.path);
+    } catch (err) {
+        return next(err);
+    }
+    // Verificar antes de detener el middleware java
+    if (!fs.existsSync(srcDir)) {
+        return res.status(404).json({ code: 404, message: 'No se encontró la carpeta del examen' });
+    }
+    logAccion(req, '/RESTAURAR', body.run);
 
     execSync('taskkill /FI "WINDOWTITLE eq Middleware java" /F')
     //passsing directoryPath and callback function
@@ -49,8 +59,9 @@ app.post('/cem530/restore', (req, res, next) => {
     fs.readdir(srcDir, function (err, files) {
         //handling error
         if (err) {
-            return console.log('Unable to scan directory: ' + err);
-        } 
+            console.log('Unable to scan directory: ' + err);
+            return res.status(404).json({ code: 404, message: 'No se encontró la carpeta del examen' });
+        }
         //listing all files using forEach
         files.forEach(function (file) {
             // Do whatever you want to do with the file
@@ -92,7 +103,8 @@ app.post('/cem530/restore', (req, res, next) => {
 
 });
 
-app.post('/cem530/reissue', (req, res, next) => {
+app.post('/cem530/reissue', requireSuperadmin, (req, res, next) => {
+    logAccion(req, '/REEMITIR', '-');
     const dir = `C:/Users/Administrador/Desktop/CEM_XFILES`;
     const CEMDir = "C:/Users/Administrador/Desktop/CEM";
     fs.readdir(dir, function (err, files) {

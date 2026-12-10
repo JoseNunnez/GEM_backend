@@ -1,4 +1,51 @@
 const pool = require('../config/mysql-pool').poolAdmin;
+const { normalizarRuta, estaDentroDe } = require('../utils/rutas-archivos');
+const { conSftp } = require('../utils/sftp');
+
+/**
+ * Convierte valores vacíos ('' , undefined, null y los textos 'undefined'/'null'
+ * que enviaba la versión anterior del front) en NULL. '0' se conserva (medico = '0' = sin médico).
+ */
+function vacioANull(valor) {
+    if (valor === undefined || valor === null) return null;
+    if (typeof valor === 'string') {
+        const t = valor.trim();
+        if (t === '' || t === 'undefined' || t === 'null') return null;
+    }
+    return valor;
+}
+
+function escaparLike(texto) {
+    return texto.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Profundidad mínima de la carpeta de un examen: /sys/{RUN}/{maquina}/{AAAAMMDD} */
+function tieneProfundidadDeExamen(rutaNormalizada) {
+    return rutaNormalizada.split('/').length >= 5;
+}
+
+/**
+ * Paths (normalizados) de los exámenes del RUN contenido en la ruta /sys/{RUN}/...
+ */
+async function pathsExamenesDelRun(conn, rutaNormalizada, excluirId) {
+    const run = rutaNormalizada.split('/')[2];
+    let sql = `SELECT id, path FROM examen WHERE path LIKE ?`;
+    const params = ['/sys/' + escaparLike(run) + '/%'];
+    if (excluirId !== undefined) {
+        sql += ` AND id <> ?`;
+        params.push(excluirId);
+    }
+    const [rows] = await conn.query(sql, params);
+    const paths = [];
+    for (const row of rows) {
+        try {
+            paths.push(normalizarRuta(row.path));
+        } catch (e) {
+            // path inválido en BD: se ignora
+        }
+    }
+    return paths;
+}
 
 class Examen {
 
@@ -191,11 +238,13 @@ class Examen {
         if (!callback || !(typeof callback === 'function')) {
             throw new Error('There is not a callback function. Please provide them');
         }
-        let query = pool.query(`CALL crear_examen_fecha(?,?,?,?,?,?,?,?,?,?,?)`, 
-        [examen.maquina,examen.nombre,examen.run,examen.path,examen.fecha,examen.medico,
-            examen.tecnologo, examen.tipo_pago, examen.valor, examen.nota, examen.bonificacion, examen.observacion], 
+        // Nota: el procedimiento recibe 11 parámetros; observacion (12°) no se envía al SP.
+        let query = pool.query(`CALL crear_examen_fecha(?,?,?,?,?,?,?,?,?,?,?)`,
+        [examen.maquina,examen.nombre,examen.run,examen.path,examen.fecha,vacioANull(examen.medico),
+            examen.tecnologo, examen.tipo_pago, examen.valor, vacioANull(examen.nota),
+            vacioANull(examen.bonificacion), vacioANull(examen.observacion)],
         function (err, results, fields) {
-            if (err) return callback(null, false);
+            if (err) return callback(err);
             return callback(null, true);
         });
     }
@@ -209,30 +258,100 @@ class Examen {
         if (!callback || !(typeof callback === 'function')) {
             throw new Error('There is not a callback function. Please provide them');
         }
-        let query = pool.query(`CALL crear_examen(?,?,?,?,?,?,?,?,?,?,?)`, 
-        [examen.maquina,examen.nombre,examen.run,examen.path, examen.medico, examen.tecnologo,
-            examen.tipo_pago, examen.valor, examen.nota, examen.bonificacion, examen.observacion + ""], 
+        let query = pool.query(`CALL crear_examen(?,?,?,?,?,?,?,?,?,?,?)`,
+        [examen.maquina,examen.nombre,examen.run,examen.path, vacioANull(examen.medico), examen.tecnologo,
+            examen.tipo_pago, examen.valor, vacioANull(examen.nota), vacioANull(examen.bonificacion),
+            vacioANull(examen.observacion)],
         function (err, result, fields) {
-            
             if (err) {
-                console.log(err);
-                console.log([examen.maquina,examen.nombre,examen.run,examen.path, examen.medico, examen.tecnologo,
-                    examen.tipo_pago, examen.valor, examen.nota, examen.bonificacion, examen.observacion + ""]);
-                return callback(null, false);
+                return callback(err);
             }
-
             return callback(null, true);
-
         });
     }
 
-    static eliminarExamen(id, callback) {
-        if (!callback || !(typeof callback === 'function')) {
-            throw new Error('There is not a callback function. Please provide them');
+    /**
+     * Elimina el registro del examen y su carpeta en una sola operación:
+     * el DELETE se confirma (commit) solo si la carpeta se borró (o ya no existía).
+     * La carpeta no se borra si otro examen tiene su path dentro de ella.
+     * @param {*} id ID del examen
+     * @param {string} runUsuario RUN del usuario autenticado (para la conexión SFTP)
+     * @returns {Promise<{carpetaEliminada: boolean}>}
+     */
+    static async eliminarExamenConArchivos(id, runUsuario) {
+        const conn = await pool.promise().getConnection();
+        try {
+            await conn.beginTransaction();
+            const [rows] = await conn.query(`SELECT id, path FROM examen WHERE id = ? FOR UPDATE`, [id]);
+            if (rows.length === 0) {
+                const e = new Error('El examen no existe');
+                e.status = 404;
+                throw e;
+            }
+
+            let carpeta = null;
+            if (vacioANull(rows[0].path) !== null) {
+                carpeta = normalizarRuta(rows[0].path);
+                if (!tieneProfundidadDeExamen(carpeta)) {
+                    const e = new Error('El path del examen no tiene el formato esperado; no se elimina la carpeta');
+                    e.status = 409;
+                    throw e;
+                }
+            }
+
+            await conn.query(`CALL eliminar_examen(?)`, [id]);
+
+            let carpetaEliminada = false;
+            if (carpeta) {
+                const otros = await pathsExamenesDelRun(conn, carpeta, id);
+                const compartida = otros.some(p => estaDentroDe(p, carpeta));
+                if (!compartida) {
+                    await conSftp(runUsuario, async (client) => {
+                        const existe = await client.exists(carpeta);
+                        if (existe === 'd') {
+                            await client.rmdir(carpeta, true);
+                            carpetaEliminada = true;
+                        } else if (existe) {
+                            throw new Error('El path del examen no es un directorio');
+                        }
+                        // existe === false: la carpeta ya no estaba (ej. el front llamó antes a /files/deleteDir)
+                    });
+                }
+            }
+
+            await conn.commit();
+            return { carpetaEliminada };
+        } catch (err) {
+            await conn.rollback().catch(() => {});
+            throw err;
+        } finally {
+            conn.release();
         }
-        let query = pool.query(`CALL eliminar_examen(?)`, [id], function (err, results, fields) {
-            return callback(null, true);
-        });
+    }
+
+    /**
+     * Busca si `rutaNormalizada` pertenece a la carpeta de algún examen existente.
+     * @returns {Promise<boolean>}
+     */
+    static async rutaPerteneceAExamen(rutaNormalizada) {
+        const paths = await pathsExamenesDelRun(pool.promise(), rutaNormalizada);
+        return paths.some(p => tieneProfundidadDeExamen(p) && estaDentroDe(rutaNormalizada, p));
+    }
+
+    /**
+     * Actualiza solo la observación de un examen (vacía = NULL).
+     * @returns {Promise<string|null>} la observación guardada
+     * @throws status 404 si el examen no existe
+     */
+    static async actualizarObservacion(id, observacion) {
+        const valor = vacioANull(typeof observacion === 'string' ? observacion.trim() : observacion);
+        const [result] = await pool.promise().query(`UPDATE examen SET observacion = ? WHERE id = ?`, [valor, id]);
+        if (result.affectedRows === 0) {
+            const e = new Error('El examen no existe');
+            e.status = 404;
+            throw e;
+        }
+        return valor;
     }
 
     //Cambio el estado a pagado
@@ -354,19 +473,13 @@ class Examen {
         if (!callback || !(typeof callback === 'function')) {
             throw new Error('There is not a callback function. Please provide them');
         }
-        let query = pool.query(`CALL asignar_datos_examen(?,?,?,?,?,?,?,?)`, [id, tecnologo, medico,tipo_pago,valor,nota,bonificacion, observacion], 
+        let query = pool.query(`CALL asignar_datos_examen(?,?,?,?,?,?,?,?)`,
+        [id, tecnologo, vacioANull(medico), tipo_pago, valor, vacioANull(nota), vacioANull(bonificacion), vacioANull(observacion)],
         function (err, results, fields) {
             if (err) {
-                console.log(err);
-                console.log([id, tecnologo, medico,tipo_pago,valor,nota,bonificacion, observacion])
-                return callback(null, false);
-
-            } else {
-                console.log(results)
-                
-                return callback(null, true);
+                return callback(err);
             }
-            
+            return callback(null, true);
         });
     }
 

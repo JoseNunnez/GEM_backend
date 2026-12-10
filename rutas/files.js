@@ -5,477 +5,226 @@ const multer = require('multer');
 var builder = require("xmlbuilder");
 const cors = require('cors');
 const { ZipArchive } = require('archiver');
-const Client = require('ssh2-sftp-client');
-const jwt = require('jsonwebtoken');
 const Examen = require('../modelos/examen');
 const Paciente = require('../modelos/paciente');
 const { decrypt, encrypt } = require('vigenere-cipher');
 var aes256 = require('aes256');
-
-const config = {
-    host: process.env.GEM_SFTP_HOST,
-    port: process.env.GEM_SFTP_PORT,
-    username: process.env.GEM_SFTP_USER,
-    password: process.env.GEM_SFTP_PASSWORD
-};
-
-const clientList = process.env.GEM_SFTP_USERS;
-
-const sftp = new Client;
+const { ROLES_ESCRITURA, requireRole } = require('../middlewares/auth');
+const { normalizarRuta, resolverRutaLocal, validarSegmento, RutaInvalidaError } = require('../utils/rutas-archivos');
+const { conSftp, esTimeout } = require('../utils/sftp');
+const { logAccion } = require('../utils/log');
 
 app.use(cors({ credentials: true }));
 
-
 let upload = multer();
 
-app.post('/files/uploadFull', upload.single('uploadFile'), (req, res, next) => {
-    console.log("Subiendo_full");
-    console.log(req.query);
-    let run = req.query.run;
-    let maquina = req.query.maquina;
-    let fecha = req.query.fecha;
-    let nombreExamen = req.query.nombre;
+const puedeEscribir = requireRole(...ROLES_ESCRITURA);
 
-    let file = req.file;
-    let remoteDir = '/sys/' + run + "/" + maquina + "/" + fecha;
-    if (nombreExamen === "Angiografía retinal") {
-        remoteDir += '/Angiografía'
-    }
-    else if (nombreExamen === "Retinografía") {
-        remoteDir += '/Retinografía'
-    }
-    else if (nombreExamen === "Autofluorescencia (FAF)") {
-        remoteDir += '/Autofluorescencia'
-    }
-    else if (nombreExamen === "Fotografía de Papila") {
-        remoteDir += '/Papila'
-    }
-    else if (nombreExamen === "OCT Spectralis de mácula") {
-        remoteDir += '/Macula'
-    }
-    else if (nombreExamen === "OCT Spectralis de papilas") {
-        remoteDir += '/Papilas'
-    }
-    else if (nombreExamen === "OCT polo anterior") {
-        remoteDir += '/Polo'
-    }
-    else if (nombreExamen === "Angiografía OCT") {
-        remoteDir += '/Angiografia'
-    }
-    else if (nombreExamen === "Test sobrecarga hídrica") {
-        remoteDir += '/Sobrecarga'
-    }
-    else if (nombreExamen === "Cuantificación de lagrimación (Test de Schimer)") {
-        remoteDir += '/Cuantificación'
-    }
-    else if (nombreExamen === "Diploscopía cuantitativa") {
-        remoteDir += '/Diploscopía'
-    }
-    else if (nombreExamen === "Exploración sensoriomotora") {
-        remoteDir += '/Exploración'
-    } else if (nombreExamen === "Vía lagrimal") {
-        remoteDir += '/Via';
-    } else if (nombreExamen === "Anterion") {
-        remoteDir += '/Anterion';
-    } else if (nombreExamen === "Test de Teller") {
-        remoteDir += '/Teller';
-    } else if (nombreExamen === "Campimetría de Goldman") {
-        remoteDir += '/Goldman';
-    } else if (nombreExamen === "Corvis") {
-        remoteDir += '/Corvis';
-    }
+// Subcarpeta según el nombre del examen
+const SUBCARPETAS_EXAMEN = {
+    "Angiografía retinal": 'Angiografía',
+    "Retinografía": 'Retinografía',
+    "Autofluorescencia (FAF)": 'Autofluorescencia',
+    "Fotografía de Papila": 'Papila',
+    "OCT Spectralis de mácula": 'Macula',
+    "OCT Spectralis de papilas": 'Papilas',
+    "OCT polo anterior": 'Polo',
+    "Angiografía OCT": 'Angiografia',
+    "Test sobrecarga hídrica": 'Sobrecarga',
+    "Cuantificación de lagrimación (Test de Schimer)": 'Cuantificación',
+    "Diploscopía cuantitativa": 'Diploscopía',
+    "Exploración sensoriomotora": 'Exploración',
+    "Vía lagrimal": 'Via',
+    "Anterion": 'Anterion',
+    "Test de Teller": 'Teller',
+    "Campimetría de Goldman": 'Goldman',
+    "Corvis": 'Corvis'
+};
 
-    remoteDir += "/" + file.originalname;
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
+/** /sys/{run}/{maquina}/{fecha}[/{subcarpeta}] validando cada segmento */
+function carpetaExamen(run, maquina, fecha, nombreExamen) {
+    let remoteDir = '/sys/' + validarSegmento(run) + "/" + validarSegmento(maquina) + "/" + validarSegmento(fecha);
+    if (Object.prototype.hasOwnProperty.call(SUBCARPETAS_EXAMEN, nombreExamen)) {
+        remoteDir += '/' + SUBCARPETAS_EXAMEN[nombreExamen];
     }
-    stfp = new Client();
-    sftp.connect(config)
-        .then(() => {
-            return sftp.put(file.buffer, remoteDir);
-        })
-        .then(resp => {
-            sftp.end().catch(() => {});
-            return res.json(resp);
-        })
-        .catch(err => {
-            console.error(err.message);
-            sftp.end().catch(() => {});
-            return res.end(null);
-        });
+    return normalizarRuta(remoteDir);
+}
+
+function errorSftp(res, next, err) {
+    if (err instanceof RutaInvalidaError) {
+        return next(err);
+    }
+    console.error(err.message);
+    if (res.headersSent) {
+        return res.destroy(err);
+    }
+    if (esTimeout(err)) {
+        return res.status(504).json({ code: 504, message: 'Tiempo de espera agotado en la operación de archivos' });
+    }
+    return res.status(500).json({ code: 500, message: 'Error en la operación de archivos' });
+}
+
+function archivoRequerido(req) {
+    if (!req.file) {
+        throw new RutaInvalidaError('Debe adjuntar un archivo');
+    }
+    return validarSegmento(req.file.originalname);
+}
+
+app.post('/files/uploadFull', puedeEscribir, upload.single('uploadFile'), async (req, res, next) => {
+    try {
+        const nombreArchivo = archivoRequerido(req);
+        const remoteDir = carpetaExamen(req.query.run, req.query.maquina, req.query.fecha, req.query.nombre);
+        const resp = await conSftp(req.auth.run, client => client.put(req.file.buffer, remoteDir + "/" + nombreArchivo));
+        return res.json(resp);
+    } catch (err) {
+        return errorSftp(res, next, err);
+    }
 });
 
-app.post('/files/upload', upload.single('uploadFile'), (req, res, next) => {
-
-    let path = req.query.path;
-    console.log("SUBIENDO! " + path);
-    let file = req.file;
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
+app.post('/files/upload', puedeEscribir, upload.single('uploadFile'), async (req, res, next) => {
+    try {
+        const nombreArchivo = archivoRequerido(req);
+        const destino = normalizarRuta(req.query.path) + "/" + nombreArchivo;
+        const resp = await conSftp(req.auth.run, client => client.put(req.file.buffer, destino));
+        return res.json(resp);
+    } catch (err) {
+        return errorSftp(res, next, err);
     }
-
-    path += "/" + file.originalname;
-    client = new Client();
-    client.connect(config)
-        .then(() => {
-            return client.put(file.buffer, path);
-        })
-        .then(resp => {
-            console.log(resp);
-            client.end().catch(() => {});
-            return res.json(resp);
-        })
-        .catch(err => {
-            console.error(err.message);
-            client.end().catch(() => {});
-            return res.end(null);
-        });
 });
 
-app.post('/files/createFolder', (req, res, next) => {
-    let run = req.body.run;
-    let fecha = req.body.fecha;
-    let maquina = req.body.maquina;
-    let nombreExamen = req.body.nombre;
-    let remoteDir = '/sys/' + run + "/" + maquina + "/" + fecha;
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
+app.post('/files/createFolder', puedeEscribir, async (req, res, next) => {
+    try {
+        const body = req.body;
+        const remoteDir = carpetaExamen(body.run, body.maquina, body.fecha, body.nombre);
+        const resp = await conSftp(req.auth.run, client => client.mkdir(remoteDir, true));
+        return res.json(resp);
+    } catch (err) {
+        return errorSftp(res, next, err);
     }
-
-    if (nombreExamen === "Angiografía retinal") {
-        remoteDir += '/Angiografía'
-    }
-    else if (nombreExamen === "Retinografía") {
-        remoteDir += '/Retinografía'
-    }
-    else if (nombreExamen === "Autofluorescencia (FAF)") {
-        remoteDir += '/Autofluorescencia'
-    }
-    else if (nombreExamen === "Fotografía de Papila") {
-        remoteDir += '/Papila'
-    }
-    else if (nombreExamen === "OCT Spectralis de mácula") {
-        remoteDir += '/Macula'
-    }
-    else if (nombreExamen === "OCT Spectralis de papilas") {
-        remoteDir += '/Papilas'
-    }
-    else if (nombreExamen === "OCT polo anterior") {
-        remoteDir += '/Polo'
-    }
-    else if (nombreExamen === "Angiografía OCT") {
-        remoteDir += '/Angiografia'
-    }
-    else if (nombreExamen === "Test sobrecarga hídrica") {
-        remoteDir += '/Sobrecarga'
-    }
-    else if (nombreExamen === "Cuantificación de lagrimación (Test de Schimer)") {
-        remoteDir += '/Cuantificación'
-    }
-    else if (nombreExamen === "Diploscopía cuantitativa") {
-        remoteDir += '/Diploscopía'
-    }
-    else if (nombreExamen === "Exploración sensoriomotora") {
-        remoteDir += '/Exploración'
-    } else if (nombreExamen === "Vía lagrimal") {
-        remoteDir += '/Via'
-    } else if (nombreExamen === "Anterion") {
-        remoteDir += '/Anterion';
-    } else if (nombreExamen === "Test de Teller") {
-        remoteDir += '/Teller';
-    } else if (nombreExamen === "Campimetría de Goldman") {
-        remoteDir += '/Goldman';
-    } else if (nombreExamen === "Corvis") {
-        remoteDir += '/Corvis';
-    }
-
-    stfp = new Client();
-    sftp.connect(config)
-        .then(() => {
-            return sftp.mkdir(remoteDir, true);
-        })
-        .then(resp => {
-            sftp.end().catch(() => {});
-            return res.json(resp);
-        })
-        .catch(err => {
-            console.error(err.message);
-            sftp.end().catch(() => {});
-            return res.end(null);
-
-        });
 });
 
 
-app.post('/files/all', (req, res, next) => {
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
-    }
-
-    stfp = new Client();
+app.post('/files/all', async (req, res, next) => {
     let body = req.body;
-    sftp.connect(config)
-        .then(() => {
-            return sftp.list(body.directorio);
-        })
-        .then(data => {
-            let listaArchivos = [];
-            data.forEach(file => {
-                let directorio = true;
-                let path = body.directorio + "/" + file.name;
-                let extension = "";
-                let nombre = file.name.split(".");
-                if (nombre.length > 1) {
-                    directorio = false;
-                    extension = nombre[nombre.length - 1];
-                }
-                if (extension != "xml") {
-                    listaArchivos.push({
-                        nombre: file.name,
-                        extension: extension,
-                        path: path,
-                        directorio: directorio
-                    });
-                }
-            });
-            sftp.end().catch(() => {});
-            return res.json(listaArchivos);
-        })
-        .catch(err => {
-            console.error(err);
-            console.error(config);
-            sftp.end().catch(() => {});
-            return res.json(null);
-        });
-
-});
-
-app.post('/files/download', (req, res, next) => {
-    filePath = req.body.path;
-    console.log(filePath);
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
-    }
-
-    sftp.connect(config)
-        .then(() => {
-            return sftp.get(filePath);
-        })
-        .then(response => {
-            sftp.end().catch(() => {});
-            return res.end(response);
-
-        })
-        .catch(err => {
-            console.error(err.message);
-            sftp.end().catch(() => {});
-            return res.end(null);
-        });
-});
-
-app.post('/files/delete', (req, res, next) => {
-    filePath = req.body.path;
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET)
-    const text = "[" + (new Date()).toLocaleString() + "][" + decoded.run + "][/files/delete][" + filePath + "]\n";
-    fs.appendFileSync('Logs' + new Date().toLocaleString('default', { month: 'long' }) + '.txt', text);
-    console.log(filePath);
-
-    sftp.connect(config)
-        .then(() => {
-            return sftp.delete(filePath);
-        })
-        .then(response => {
-            sftp.end().catch(() => {});
-            return res.json(response);
-        })
-        .catch(err => {
-            console.error(err.message);
-            sftp.end().catch(() => {});
-            res.end(null);
-
-        });
-});
-
-app.post('/files/deleteDir', (req, res, next) => {
-    filePath = req.body.path;
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET)
-    const text = "[" + (new Date()).toLocaleString() + "][" + decoded.run + "][/files/deleteDir][" + filePath + "]\n";
-    fs.appendFileSync('Logs' + new Date().toLocaleString('default', { month: 'long' }) + '.txt', text);
-    console.log("Delete dir: " + filePath);
-
-    if (filePath.includes('/')) {
-        sftp.connect(config)
-            .then(() => {
-                return sftp.rmdir(filePath, true);
-            })
-            .then(response => {
-                sftp.end().catch(() => {});
-                return res.json(response);
-            })
-            .catch(err => {
-                console.error(err.message);
-                sftp.end().catch(() => {});
-                return res.end(null);
-            });
-    } else {
-        res.json(null);
-    }
-});
-
-app.post('/files/getZZZip2', (req, res, next) => {
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
-    }
-
-    path = req.body.path;
-    let name = path.split("/")[2];
-    console.log("NUEVO ZIP: " .path);
-    if (fs.existsSync(__dirname + "/" + name + "/")) {
-        fs.rmSync(__dirname + "/" + name, { recursive: true, force: true });
-    }
-    fs.mkdirSync(__dirname + "/" + name + "/");
-
-    sftp.connect(config)
-        .then(() => {
-            return sftp.downloadDir(path, __dirname + "/" + name);
-        })
-        .then(response => {
-            setTimeout(() => {
-                console.log("Response: ", response);
-                var archive = new ZipArchive({});
-                var output = fs.createWriteStream(__dirname + "/" + name + '.zip');
-
-                output.on('close', function () {
-                    console.log(archive.pointer() + ' total bytes');
-                    console.log('archiver has been finalized and the output file descriptor has closed.');
-                    setTimeout(() => {
-                        fs.rmSync(__dirname + "/" + name, { recursive: true, force: true });
-                    }, 1000);
-                    setTimeout(() => {
-                        res.sendFile(__dirname + "/" + name + '.zip');
-                    }, 1000);
-                    setTimeout(() => {
-                        fs.unlink(__dirname + "/" + name + '.zip', (err) => {
-                            if (err) {
-                                console.error(err);
-                                return;
-                            }
-                        });
-                    }, 2000);
+    try {
+        const directorio = normalizarRuta(body.directorio);
+        const data = await conSftp(req.auth.run, client => client.list(directorio));
+        let listaArchivos = [];
+        data.forEach(file => {
+            // type 'd' = directorio (antes se deducía por el punto en el nombre:
+            // una carpeta "v1.2" pasaba por archivo y un archivo sin extensión por carpeta)
+            const directorio = file.type === 'd';
+            const path = body.directorio + "/" + file.name;
+            const partes = file.name.split(".");
+            const extension = !directorio && partes.length > 1 ? partes[partes.length - 1] : "";
+            if (extension.toLowerCase() != "xml") {
+                listaArchivos.push({
+                    nombre: file.name,
+                    extension: extension,
+                    path: path,
+                    directorio: directorio,
+                    // Opcionales: el frontend los muestra si vienen
+                    tamanio: directorio ? undefined : file.size,
+                    modificado: file.modifyTime
                 });
-
-                archive.pipe(output);
-
-                console.log(__dirname + "/" + name + '.zip');
-
-                archive
-                    .directory(__dirname + "/" + name, false)
-                    .finalize();
-            }, 2000);
-        })
-        .then(() => {
-            return sftp.end();
-        })
-        .catch(err => {
-            console.error(err.message);
-            sftp.end().catch(() => {});
-            return res.end(null);
+            }
         });
+        return res.json(listaArchivos);
+    } catch (err) {
+        return errorSftp(res, next, err);
+    }
 });
 
+app.post('/files/download', async (req, res, next) => {
+    try {
+        const filePath = normalizarRuta(req.body.path);
+        const response = await conSftp(req.auth.run, client => client.get(filePath));
+        return res.end(response);
+    } catch (err) {
+        return errorSftp(res, next, err);
+    }
+});
+
+/**
+ * Valida que la ruta a eliminar pertenezca a la carpeta de un examen existente.
+ */
+async function rutaDeExamen(ruta) {
+    const normalizada = normalizarRuta(ruta);
+    if (!(await Examen.rutaPerteneceAExamen(normalizada))) {
+        const e = new Error('La ruta no pertenece a un examen existente');
+        e.status = 403;
+        throw e;
+    }
+    return normalizada;
+}
+
+app.post('/files/delete', puedeEscribir, async (req, res, next) => {
+    logAccion(req, '/files/delete', req.body.path);
+    try {
+        const filePath = await rutaDeExamen(req.body.path);
+        const response = await conSftp(req.auth.run, client => client.delete(filePath));
+        return res.json(response);
+    } catch (err) {
+        if (err.status === 403) return next(err);
+        return errorSftp(res, next, err);
+    }
+});
+
+app.post('/files/deleteDir', puedeEscribir, async (req, res, next) => {
+    logAccion(req, '/files/deleteDir', req.body.path);
+    try {
+        const filePath = await rutaDeExamen(req.body.path);
+        const response = await conSftp(req.auth.run, client => client.rmdir(filePath, true));
+        return res.json(response);
+    } catch (err) {
+        if (err.status === 403) return next(err);
+        return errorSftp(res, next, err);
+    }
+});
 
 app.post('/files/getZip', (req, res, next) => {
-
-    let bearer = req.headers.authorization;
-    const token = bearer.split(' ');
-    const decoded = jwt.verify(token[1], process.env.GEM_JWT_SECRET);
-    if (clientList.includes(decoded.run)) {
-        config.username = decoded.run;
-        console.log("new config: ", config);
+    let carpeta;
+    try {
+        carpeta = resolverRutaLocal(process.env.GEM_EXAMENES_DIR, req.body.path);
+    } catch (err) {
+        return next(err);
+    }
+    if (!fs.existsSync(carpeta) || !fs.statSync(carpeta).isDirectory()) {
+        return res.status(404).json({ code: 404, message: 'La carpeta no existe' });
     }
 
-    folderPath = req.body.path;
-    let name = folderPath.split("/")[2];
-    console.log("nuevooo zip" + folderPath);
-    folderPath = process.env.GEM_EXAMENES_DIR + folderPath;
-    // Archivo ZIP de salida
-    const zipFilePath = name + '.zip';
-
-    // Crear un archivo ZIP
-    const output = fs.createWriteStream(zipFilePath);
+    // /sys/{RUN}/... → el zip se llama {RUN}.zip
+    const name = normalizarRuta(req.body.path).split("/")[2];
     const archive = new ZipArchive({
         zlib: { level: 9 } // Nivel de compresión
     });
 
-    output.on('close', () => {
-        console.log(archive.pointer() + ' total bytes');
-        console.log('archiver ha finalizado y se ha creado el archivo zip.');
-        res.download(zipFilePath, (err) => {
-            // Eliminar el archivo ZIP después de enviar la respuesta
-            fs.unlinkSync(zipFilePath);
-        });
-    });
-
     archive.on('warning', (err) => {
-        if (err.code === 'ENOENT') {
-            console.warn('Archivo o directorio inexistente:', err);
+        console.warn('Advertencia al crear zip:', err);
+    });
+    archive.on('error', (err) => {
+        console.error('Error al crear zip:', err);
+        if (!res.headersSent) {
+            res.status(500).json({ code: 500, message: 'Error al generar el zip' });
         } else {
-            // Manejar otros errores
-            throw err;
+            res.destroy(err);
         }
     });
 
-    archive.on('error', (err) => {
-        throw err;
-    });
-
-    // Agregar la carpeta al archivo ZIP
-    archive.directory(folderPath, false);
-
-    // Pipiar la salida al archivo ZIP
-    archive.pipe(output);
-
-    // Finalizar y cerrar el archivo ZIP
+    res.attachment(name + '.zip');
+    archive.pipe(res);
+    archive.directory(carpeta, false);
     archive.finalize();
 });
 
-app.post('/files/sendXML', (req, res, next) => {
+app.post('/files/sendXML', puedeEscribir, (req, res, next) => {
     let body = req.body;
-    console.log(body.info);
+    try {
+        normalizarRuta(body.path);
+    } catch (err) {
+        return next(err);
+    }
     var xml = builder.create('root')
         .ele('datos')
         .ele('run', body.run).up()
@@ -487,14 +236,11 @@ app.post('/files/sendXML', (req, res, next) => {
         .up()
         .end({ pretty: true });
 
-    console.log(xml);
-    console.log(body.path);
     fs.writeFile(process.env.GEM_XML_OUTPUT_PATH, xml, function (err) {
         if (err) {
             console.log(err);
-            return res.json(false);
+            return res.status(500).json(false);
         }
-        console.log("The file was saved!");
         return res.json(true);
     });
 });
@@ -505,7 +251,6 @@ app.post('/getCipherRun', (req, res, next) => {
     let body = req.body;
     let normalizedText = "";
     const text = body.run.replace('-', '')
-    console.log(text);
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
         normalizedText += replaceArray[c];
@@ -518,7 +263,6 @@ app.post('/getCipherRun', (req, res, next) => {
 app.post('/getExamenesPaciente', (req, res, next) => {
     const replaceArray = ['t', 'k', 'w', 'x', 'n', 'z', 'm', 'y', 'r', 'f'];
     let body = req.body;
-    console.log("GET EXAMENES PACIENTE");
     const decrypter = decrypt(body.codigo, 'sWjPlKjhYZRTtXggWRPTvN');
     let run = "";
     for (let i = 0; i < decrypter.length; i++) {
@@ -531,18 +275,15 @@ app.post('/getExamenesPaciente', (req, res, next) => {
     }
 
     run = run.substr(0, run.length - 1) + '-' + run.substr(-1);
-    console.log(run);
     //validar run correcto
     if (!Fn.validaRut(run)) {
         return res.status(400).send("RUT erróneo");
     }
-    console.log(run);
     //validar si esta en el sistema
     Paciente.getPacienteByRun(run, (err, paciente) => {
         if (err) {
             return next(err);
         }
-        console.log(paciente);
         if (!!paciente) {
             Examen.getExamenesPaciente(run, (err, result) => {
                 if (err) {
@@ -551,7 +292,6 @@ app.post('/getExamenesPaciente', (req, res, next) => {
                 result.forEach(examen => {
                     examen.path = aes256.encrypt(process.env.GEM_KEY_AES, examen.path);
                 });
-                console.log(result.length);
                 return res.json({ datosPaciente: paciente, examenes: result });
             });
 
